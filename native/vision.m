@@ -186,9 +186,15 @@ static EmlxVisionEngine *g_vision_engine = nil;
 
 static int v_requested_metal_cap(void) {
     const char *env = getenv("EMLX_METAL_CAP");
-    if (!env || !*env) return 9999;
-    int v = atoi(env);
-    return v > 0 ? v : 9999;
+    if (env && *env) {
+        int v = atoi(env);
+        return v > 0 ? v : 9999;
+    }
+    env = getenv("EMLX_METAL_VERSION");
+    if (!env || !env[0]) return 9999;
+    if (env[0] == '3') return 320;
+    if (strcmp(env, "4.0") == 0 || strcmp(env, "400") == 0) return 400;
+    return 9999;
 }
 
 static EmlxVisionEngine *vision_ensure_engine(const char *shader_src, char *error, size_t cap) {
