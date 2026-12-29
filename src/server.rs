@@ -317,6 +317,24 @@ pub fn default_expert_cache_bytes() -> usize {
     8192 << 20
 }
 
+/// Guard `--quant mxfp4` on non-NAX Apple Silicon (M1-M4) where target MXFP4
+/// falls back to slower SIMT kernels, leaving `--draft-format mxfp4` unaffected.
+pub fn guard_non_nax_target_quant(
+    model: &Checkpoint,
+    target_quant: Option<QuantFormat>,
+) -> Option<QuantFormat> {
+    if target_quant == Some(QuantFormat::MxFp4)
+        && !model.has_native_nax()
+        && std::env::var("EMLX_ALLOW_NON_NAX_MXFP4").ok().as_deref() != Some("1")
+    {
+        eprintln!(
+            "warning: --quant mxfp4 on non-NAX Apple Silicon (M1-M4) falls back to slower SIMT kernels; keeping native target weights (set EMLX_ALLOW_NON_NAX_MXFP4=1 to force; --draft-format mxfp4 for DFlash2 is unaffected)"
+        );
+        return None;
+    }
+    target_quant
+}
+
 /// Recommended `(shared_cache_bytes, expert_cache_bytes)` for a loaded checkpoint
 /// based on host memory, architecture, and per-layer weight bit widths.
 pub fn recommended_cache_budgets(model: &Checkpoint) -> (usize, usize) {
@@ -4424,6 +4442,7 @@ impl Server {
             Option<(usize, usize, usize)>,
             usize,
             usize,
+            Option<QuantFormat>,
             Option<PathBuf>,
             Option<Arc<crate::kv_store::KvStore>>,
             SamplingParams,
@@ -4447,8 +4466,10 @@ impl Server {
                 // SAFETY: caller upholds checkpoint immutability contract.
                 let init = (|| -> Result<(Checkpoint, Option<DFlash2>, ChatTokenizer), String> {
                     let mut model = unsafe { Checkpoint::open(&cfg_for_thread.model_dir) }?;
-                    model.set_target_quant(cfg_for_thread.target_quant);
                     model.set_act_quant(cfg_for_thread.act_quant);
+                    cfg_for_thread.target_quant =
+                        guard_non_nax_target_quant(&model, cfg_for_thread.target_quant);
+                    model.set_target_quant(cfg_for_thread.target_quant);
                     let model_type = model
                         .text()
                         .get("model_type")
@@ -4676,6 +4697,7 @@ impl Server {
                             lora_meta,
                             cfg_for_thread.shared_cache_bytes,
                             cfg_for_thread.expert_cache_bytes,
+                            cfg_for_thread.target_quant,
                             resolved_disk_dir,
                             opened_kv_store,
                             model.sampling_defaults(),
@@ -4998,6 +5020,7 @@ impl Server {
             lora_meta,
             resolved_shared_budget,
             resolved_expert_budget,
+            resolved_target_quant,
             disk_dir,
             kv_store,
             sampling_defaults,
@@ -5008,6 +5031,7 @@ impl Server {
         let mut config = config;
         config.shared_cache_bytes = resolved_shared_budget;
         config.expert_cache_bytes = resolved_expert_budget;
+        config.target_quant = resolved_target_quant;
 
         let created_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -5074,6 +5098,10 @@ impl Server {
 
     pub fn expert_cache_bytes(&self) -> usize {
         self.shared.config.expert_cache_bytes
+    }
+
+    pub fn target_quant(&self) -> Option<QuantFormat> {
+        self.shared.config.target_quant
     }
 
     pub fn disk_cache_dir(&self) -> Option<&Path> {

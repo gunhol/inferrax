@@ -429,11 +429,12 @@ pub(super) fn run(cmd: &str, model_spec: &str, raw_args: &[String]) -> Result<()
     }
     // SAFETY: all generation commands require completed, immutable checkpoints.
     let mut model = unsafe { Checkpoint::open(dir) }?;
-    if let Some(q) = target_quant {
-        model.set_target_quant(q);
-    }
     if let Some(aq) = act_quant {
         model.set_act_quant(aq);
+    }
+    if let Some(q) = target_quant {
+        let q = inferrax::server::guard_non_nax_target_quant(&model, q);
+        model.set_target_quant(q);
     }
     if let Some(kv) = kv_cache {
         model.set_kv_cache(kv);
@@ -1047,7 +1048,10 @@ pub(super) fn serve(args: ServeArgs) -> Result<(), String> {
             harness: server.harness_name().to_owned(),
             template: server.template_name().to_owned(),
             thinking: cfg.default_thinking.clone(),
-            weights_fmt: cfg.target_quant.map_or("native", QuantFormat::name).to_owned(),
+            weights_fmt: server
+                .target_quant()
+                .map_or("native", QuantFormat::name)
+                .to_owned(),
             act_quant: cfg.act_quant.name().to_owned(),
             max_model_len: server.max_model_len(),
             concurrency: server.concurrency(),
@@ -1115,7 +1119,7 @@ pub(super) fn serve(args: ServeArgs) -> Result<(), String> {
             format!(
                 "{}  weights {}   {} {}",
                 st.muted("Precision: "),
-                st.cyan_bold(cfg.target_quant.map_or("native", QuantFormat::name)),
+                st.cyan_bold(server.target_quant().map_or("native", QuantFormat::name)),
                 st.muted("act-quant:"),
                 st.amber(cfg.act_quant.name()),
             ),
@@ -1334,8 +1338,9 @@ pub(super) fn chat(args: ChatArgs) -> Result<(), String> {
     let init_res: Result<(Checkpoint, ChatFormatter, Option<DFlash2>, QuantFormat, Option<usize>, usize), String> = (|| {
         // SAFETY: local immutable checkpoint directories.
         let mut model = unsafe { Checkpoint::open(dir) }?;
-        model.set_target_quant(target_quant);
         model.set_act_quant(act_quant);
+        let target_quant = inferrax::server::guard_non_nax_target_quant(&model, target_quant);
+        model.set_target_quant(target_quant);
         let model_type = model
             .text()
             .get("model_type")
